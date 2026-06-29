@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>作業日報＋分析 | 株式会社濱崎組</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { background:#f4f6f8; }
+  #root {
+    font-family:'Hiragino Sans','Hiragino Kaku Gothic ProN','Noto Sans JP',sans-serif;
+    color:#1c2530; max-width:480px; margin:0 auto; min-height:100vh; position:relative;
+  }
+  textarea:focus, input:focus, select:focus { outline:none; border-color:#1f4e7a; background:#fff; }
+  button:active { opacity:.7; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.6/babel.min.js"></script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useMemo, useEffect } = React;
+
+const WX = ["晴れ","曇り","雨","雪"];
+const STORE_KEY = "hamasaki_nippo_analysis_v2";
+const CAT_KEY = "hamasaki_nippo_customcats_v2";
+const SITE_KEY = "hamasaki_nippo_sites_v2";
+
+const COMMON = {
+  "屋根":["小屋組","母屋・棟木","野地板張り","ルーフィング"],
+  "外部・サッシ":["サッシ取付","防水・透湿シート","外壁下地","バルコニー防水"],
+  "ボード":["壁ボード張り","天井ボード張り","ボード割付・採寸"],
+  "床":["2階床組","フローリング張り","捨て張り"],
+  "造作・仕上げ":["階段","建具枠取付","巾木・廻縁","窓枠・額縁","収納・棚","無垢材の納まり"],
+  "その他":["材料違い・寸法間違い","道具・段取り","安全・KY","その他"],
+};
+const BASE = {
+  zairai: {
+    "基礎・土台まわり":["墨出し","土台敷き","アンカーボルト・ホールダウン","大引き・束","床下断熱"],
+    "軸組・建て方":["刻み・加工","建て方（柱・梁）","建入れ直し","仮筋交い","本筋交い","金物取付（羽子板・かすがい等）"],
+    "断熱・下地":["壁断熱（充填）","間柱・窓台・まぐさ","天井下地","壁下地（胴縁・受け材）"],
+    ...COMMON,
+  },
+  se: {
+    "基礎・土台まわり":["墨出し","土台敷き","SE用アンカーボルト設置","柱脚金物（ベースプレート）取付","大引き・束","床下断熱"],
+    "建て方":["SE柱・梁の建て方","番付確認","接合部ボルト締め","トルク管理・締め忘れ確認","集成材の養生・傷防止","建入れ直し"],
+    "金物":["SE金物・ドリフトピン打ち込み","接合部の隙間確認","羽子板・かすがい"],
+    "耐力壁・下地":["耐力壁（外部）","耐力壁（内部）","耐力壁下地（受け材・間柱・胴縁）","釘ピッチ・釘の打ち込み"],
+    "断熱":["壁断熱（充填）","付加断熱（外張り）","天井断熱"],
+    ...COMMON,
+  },
+};
+const METHOD_LABEL = { zairai:"在来工法", se:"SE工法" };
+
+const REDO = [
+  {label:"30分未満", max:30,   sev:"軽微",   color:"#2f7d4f", bg:"#eaf5ee"},
+  {label:"30分〜2時間", max:120, sev:"中程度", color:"#c2710c", bg:"#fdf3e3"},
+  {label:"2時間以上", max:99999, sev:"重大",  color:"#c0392b", bg:"#fdecea"},
+];
+function sevOf(min){ const v=parseFloat(min); if(!v||v<=0) return null; for(const r of REDO) if(v<=r.max) return r; return REDO[REDO.length-1]; }
+
+const pad = n => String(n).padStart(2,"0");
+const todayKey = () => { const d=new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+const fmtFull = k => { if(!k) return ""; const [y,m,d]=k.split("-"); const wd=["日","月","火","水","木","金","土"][new Date(k).getDay()]; return `${y}年${+m}月${+d}日（${wd}）`; };
+const fmtShort = k => { const [,m,d]=k.split("-"); return `${+m}/${+d}`; };
+const wdOf = k => ["日","月","火","水","木","金","土"][new Date(k).getDay()];
+
+function loadJSON(key,fallback){ try{ const r=localStorage.getItem(key); return r?JSON.parse(r):fallback; }catch{ return fallback; } }
+function saveJSON(key,v){ try{ localStorage.setItem(key, JSON.stringify(v)); }catch{} }
+
+const C = {
+  ink:"#1c2530", sub:"#6b7785", faint:"#9aa5b1", line:"#e3e7ec", bg:"#f4f6f8", card:"#ffffff",
+  navy:"#1f4e7a", navyBg:"#eef4fa", amber:"#c2710c", amberBg:"#fdf3e3", green:"#2f7d4f", greenBg:"#eaf5ee", red:"#c0392b",
+};
+
+function App(){
+  const [recs,setRecs] = useState(()=>loadJSON(STORE_KEY,{}));
+  const [customCats,setCustomCats] = useState(()=>loadJSON(CAT_KEY,{zairai:{},se:{}}));
+  const [sites,setSites] = useState(()=>loadJSON(SITE_KEY,[]));
+  const [view,setView] = useState("month");
+  const [editKey,setEditKey] = useState(null);
+  const [cursor,setCursor] = useState(()=>new Date());
+  const [monthTab,setMonthTab] = useState("cal");
+
+  useEffect(()=>saveJSON(STORE_KEY,recs),[recs]);
+  useEffect(()=>saveJSON(CAT_KEY,customCats),[customCats]);
+  useEffect(()=>saveJSON(SITE_KEY,sites),[sites]);
+
+  function methodOfSite(name){ const s=sites.find(x=>x.name===name); return s?s.method:null; }
+
+  function catsFor(method){
+    const base=BASE[method];
+    const cust=customCats[method]||{};
+    const out={};
+    Object.keys(base).forEach(big=>{ out[big]=[...base[big],...((cust[big]||[]).filter(x=>!base[big].includes(x)))]; });
+    Object.keys(cust).forEach(big=>{ if(!out[big]) out[big]=[...cust[big]]; });
+    return out;
+  }
+
+  const [fWeather,setFWeather]=useState("晴れ");
+  const [fSite,setFSite]=useState("");
+  const [fNinku,setFNinku]=useState("");
+  const [fMembers,setFMembers]=useState("");
+  const [fWork,setFWork]=useState("");
+  const [fMisses,setFMisses]=useState([]);
+  const [fLearn,setFLearn]=useState("");
+  const [fNext,setFNext]=useState("");
+  const [mMethod,setMMethod]=useState("zairai");
+  const [mBig,setMBig]=useState("");
+  const [mDetail,setMDetail]=useState("");
+  const [mText,setMText]=useState("");
+  const [mCause,setMCause]=useState("");
+  const [mRedo,setMRedo]=useState("");
+  const [addingDetail,setAddingDetail]=useState(false);
+  const [newDetail,setNewDetail]=useState("");
+
+  function openEdit(key){
+    const r=recs[key]||{};
+    setFWeather(r.weather||"晴れ"); setFSite(r.site||""); setFNinku(r.ninku!=null?String(r.ninku):"");
+    setFMembers(r.members||""); setFWork(r.work||"");
+    setFMisses(Array.isArray(r.misses)?r.misses:[]);
+    setFLearn(r.learn||""); setFNext(r.next||"");
+    const initMethod=methodOfSite(r.site||"")||"zairai";
+    resetMissForm(initMethod);
+    setEditKey(key); setView("edit");
+  }
+  function onSiteChange(name){ setFSite(name); const mth=methodOfSite(name); if(mth) onMethodChange(mth); }
+  function resetMissForm(method){
+    const cats=catsFor(method);
+    const firstBig=Object.keys(cats)[0]||"";
+    setMMethod(method); setMBig(firstBig);
+    setMDetail((cats[firstBig]&&cats[firstBig][0])||"");
+    setMText(""); setMCause(""); setMRedo("");
+    setAddingDetail(false); setNewDetail("");
+  }
+  function onMethodChange(method){
+    const cats=catsFor(method);
+    const firstBig=Object.keys(cats)[0]||"";
+    setMMethod(method); setMBig(firstBig);
+    setMDetail((cats[firstBig]&&cats[firstBig][0])||"");
+    setAddingDetail(false); setNewDetail("");
+  }
+  function onBigChange(big){
+    const cats=catsFor(mMethod);
+    setMBig(big);
+    setMDetail((cats[big]&&cats[big][0])||"");
+    setAddingDetail(false); setNewDetail("");
+  }
+  function confirmAddDetail(){
+    const name=newDetail.trim();
+    if(!name) return;
+    setCustomCats(prev=>{
+      const mm={...(prev[mMethod]||{})};
+      const arr=[...(mm[mBig]||[])];
+      if(!arr.includes(name)) arr.push(name);
+      mm[mBig]=arr;
+      return {...prev,[mMethod]:mm};
+    });
+    setMDetail(name);
+    setAddingDetail(false); setNewDetail("");
+  }
+  function addMiss(){
+    if(!mText.trim()) return;
+    const s=sevOf(mRedo);
+    setFMisses(p=>[...p,{
+      method:mMethod, big:mBig, detail:mDetail,
+      text:mText.trim(), cause:mCause.trim(), redo:mRedo, sev:s?s.sev:""
+    }]);
+    setMText(""); setMCause(""); setMRedo("");
+  }
+  function removeMiss(i){ setFMisses(p=>p.filter((_,idx)=>idx!==i)); }
+  function saveEdit(){
+    setRecs(prev=>({...prev,[editKey]:{
+      weather:fWeather,site:fSite,ninku:fNinku,members:fMembers,work:fWork,
+      misses:fMisses,learn:fLearn,next:fNext,updated:Date.now()
+    }}));
+    setView("month");
+  }
+  function deleteRec(key){
+    if(!window.confirm("この日の日報を削除しますか？")) return;
+    setRecs(prev=>{ const n={...prev}; delete n[key]; return n; });
+    setView("month");
+  }
+
+  const y=cursor.getFullYear(), m=cursor.getMonth();
+  const monthPrefix=`${y}-${pad(m+1)}`;
+  const monthRecs=useMemo(()=>Object.entries(recs).filter(([k])=>k.startsWith(monthPrefix)).sort((a,b)=>a[0].localeCompare(b[0])),[recs,monthPrefix]);
+
+  const allMisses=useMemo(()=>{
+    const out=[];
+    monthRecs.forEach(([k,v])=>{ (v.misses||[]).forEach(ms=>out.push({...ms,date:k,site:v.site})); });
+    return out;
+  },[monthRecs]);
+  const monthLearn=useMemo(()=>monthRecs.filter(([,v])=>v.learn&&v.learn.trim()),[monthRecs]);
+  const totalNinku=useMemo(()=>monthRecs.reduce((s,[,v])=>s+(parseFloat(v.ninku)||0),0),[monthRecs]);
+
+  const byMethod=useMemo(()=>{ const mp={}; allMisses.forEach(x=>{ const l=METHOD_LABEL[x.method]||"在来工法"; mp[l]=(mp[l]||0)+1; }); return mp; },[allMisses]);
+  const byBig=useMemo(()=>{ const mp={}; allMisses.forEach(x=>{ const key=x.big||"未分類"; mp[key]=(mp[key]||0)+1; }); return Object.entries(mp).sort((a,b)=>b[1]-a[1]); },[allMisses]);
+  const byDetail=useMemo(()=>{ const mp={}; allMisses.forEach(x=>{ const key=x.detail||"未分類"; mp[key]=(mp[key]||0)+1; }); return Object.entries(mp).sort((a,b)=>b[1]-a[1]); },[allMisses]);
+  const bySite=useMemo(()=>{ const mp={}; allMisses.forEach(x=>{ const s=x.site||"（現場なし）"; mp[s]=(mp[s]||0)+1; }); return Object.entries(mp).sort((a,b)=>b[1]-a[1]); },[allMisses]);
+  const bySev=useMemo(()=>{ const mp={}; allMisses.forEach(x=>{ if(x.sev) mp[x.sev]=(mp[x.sev]||0)+1; }); return mp; },[allMisses]);
+  const maxBig=Math.max(1,...byBig.map(x=>x[1]));
+  const maxDetail=Math.max(1,...byDetail.map(x=>x[1]));
+  const maxSite=Math.max(1,...bySite.map(x=>x[1]));
+
+  const first=new Date(y,m,1).getDay();
+  const last=new Date(y,m+1,0).getDate();
+
+  const [q,setQ]=useState("");
+  const searchResults=useMemo(()=>{
+    const kw=q.trim().toLowerCase();
+    if(!kw) return [];
+    const out=[];
+    Object.entries(recs).forEach(([k,v])=>{
+      (v.misses||[]).forEach(ms=>{
+        const hay=`${ms.text||""} ${ms.cause||""} ${ms.detail||""} ${ms.big||""} ${v.site||""}`.toLowerCase();
+        if(hay.includes(kw)) out.push({...ms,date:k,site:v.site});
+      });
+    });
+    return out.sort((a,b)=>b.date.localeCompare(a.date));
+  },[q,recs]);
+
+  const [newSiteName,setNewSiteName]=useState("");
+  const [newSiteMethod,setNewSiteMethod]=useState("zairai");
+  function addSite(){
+    const name=newSiteName.trim();
+    if(!name) return;
+    setSites(prev=>{ const others=prev.filter(s=>s.name!==name); return [...others,{name,method:newSiteMethod}]; });
+    setNewSiteName(""); setNewSiteMethod("zairai");
+  }
+  function removeSite(name){
+    if(!window.confirm(`現場「${name}」を登録から削除しますか？`)) return;
+    setSites(prev=>prev.filter(s=>s.name!==name));
+  }
+  function changeSiteMethod(name,method){ setSites(prev=>prev.map(s=>s.name===name?{...s,method}:s)); }
+
+  if(view==="settings"){
+    return (
+      <div style={S.app}>
+        <div style={S.editHead}>
+          <button style={S.backBtn} onClick={()=>setView("month")}>‹ もどる</button>
+          <div style={S.editDate}>現場の登録</div>
+          <div style={{width:56}}/>
+        </div>
+        <div style={{padding:"14px"}}>
+          <div style={S.card}>
+            <div style={S.cardTitle}>新しい現場を登録</div>
+            <div style={S.miniLabel}>現場名</div>
+            <input style={S.input} value={newSiteName} onChange={e=>setNewSiteName(e.target.value)} placeholder="○○様邸"/>
+            <div style={{height:10}}/>
+            <div style={S.miniLabel}>工法</div>
+            <div style={{display:"flex",gap:6,marginBottom:12}}>
+              {Object.keys(METHOD_LABEL).map(mk=>(
+                <button key={mk} onClick={()=>setNewSiteMethod(mk)} style={{...S.chip,...(newSiteMethod===mk?S.chipOn:{}),flex:1}}>{METHOD_LABEL[mk]}</button>
+              ))}
+            </div>
+            <button style={S.saveBtn} onClick={addSite}>この現場を登録</button>
+          </div>
+          <div style={S.cardTitle2}>登録ずみの現場</div>
+          {sites.length===0 ? <Empty text="まだ現場が登録されていません"/> :
+            sites.map(s=>(
+              <div key={s.name} style={S.siteRow}>
+                <div style={{flex:1}}>
+                  <div style={{fontSize:15,fontWeight:700,color:C.ink}}>{s.name}</div>
+                  <div style={{display:"flex",gap:6,marginTop:6}}>
+                    {Object.keys(METHOD_LABEL).map(mk=>(
+                      <button key={mk} onClick={()=>changeSiteMethod(s.name,mk)} style={{...S.miniChip,...(s.method===mk?S.miniChipOn:{})}}>{METHOD_LABEL[mk]}</button>
+                    ))}
+                  </div>
+                </div>
+                <button onClick={()=>removeSite(s.name)} style={S.delSiteBtn}>削除</button>
+              </div>
+            ))
+          }
+          <div style={{height:30}}/>
+        </div>
+      </div>
+    );
+  }
+
+  if(view==="search"){
+    return (
+      <div style={S.app}>
+        <div style={S.editHead}>
+          <button style={S.backBtn} onClick={()=>{setView("month");setQ("");}}>‹ もどる</button>
+          <div style={S.editDate}>ミスを検索</div>
+          <div style={{width:56}}/>
+        </div>
+        <div style={{padding:"14px"}}>
+          <input autoFocus style={{...S.input,fontSize:16}} value={q} onChange={e=>setQ(e.target.value)} placeholder="例: 墨、サッシ、寸法、○○様邸…"/>
+          <div style={{fontSize:12,color:C.faint,margin:"8px 2px 14px"}}>
+            {q.trim() ? `${searchResults.length}件みつかりました（全期間）` : "ミス内容・原因・作業名・現場名から探せます"}
+          </div>
+          {q.trim() && searchResults.length===0 && <Empty text="該当するミスはありません"/>}
+          {searchResults.map((ms,i)=>{
+            const sv=REDO.find(r=>r.sev===ms.sev);
+            return (
+              <button key={i} style={{...S.reviewCard,borderLeft:`4px solid ${C.amber}`}} onClick={()=>openEdit(ms.date)}>
+                <div style={S.reviewHead}>
+                  <span style={{...S.dateBadge,color:C.amber,background:C.amberBg}}>{fmtShort(ms.date)}（{wdOf(ms.date)}）</span>
+                  <span style={{...S.tag,color:C.navy,background:C.navyBg}}>{METHOD_LABEL[ms.method]||"在来"}</span>
+                  <span style={{...S.tag,color:C.sub,background:"#eef1f4"}}>{ms.detail||ms.big}</span>
+                  {ms.sev && <span style={{...S.tag,color:sv.color,background:sv.bg}}>{ms.sev}</span>}
+                </div>
+                {ms.site && <div style={{fontSize:12,color:C.sub,marginBottom:3}}>{ms.site}</div>}
+                <div style={S.reviewBody}>{ms.text}</div>
+                {ms.cause && <div style={S.causeBox}><span style={S.causeLabel}>原因</span> {ms.cause}</div>}
+              </button>
+            );
+          })}
+          <div style={{height:30}}/>
+        </div>
+      </div>
+    );
+  }
+
+  if(view==="edit"){
+    const filled=recs[editKey];
+    const cats=catsFor(mMethod);
+    const bigs=Object.keys(cats);
+    const details=cats[mBig]||[];
+    return (
+      <div style={S.app}>
+        <div style={S.editHead}>
+          <button style={S.backBtn} onClick={()=>setView("month")}>‹ もどる</button>
+          <div style={S.editDate}>{fmtFull(editKey)}</div>
+          <div style={{width:56}}/>
+        </div>
+        <div style={S.editBody}>
+          <div style={S.card}>
+            <Field label="天候">
+              <div style={{display:"flex",gap:6}}>
+                {WX.map(w=>(<button key={w} onClick={()=>setFWeather(w)} style={{...S.chip,...(fWeather===w?S.chipOn:{}),flex:1}}>{w}</button>))}
+              </div>
+            </Field>
+            <Field label="現場名">
+              {sites.length>0 && (
+                <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:8}}>
+                  {sites.map(s=>(
+                    <button key={s.name} onClick={()=>onSiteChange(s.name)} style={{...S.siteChip,...(fSite===s.name?S.siteChipOn:{})}}>
+                      {s.name}<span style={S.siteChipMethod}>{METHOD_LABEL[s.method]}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <input style={S.input} value={fSite} onChange={e=>onSiteChange(e.target.value)} placeholder={sites.length>0?"または手入力":"○○様邸"}/>
+              {fSite && !methodOfSite(fSite) && (
+                <div style={{fontSize:11,color:C.faint,marginTop:5}}>※ 未登録の現場です。ミスの工法は手動で選んでください</div>
+              )}
+            </Field>
+            <Field label="人工数"><input style={S.input} type="number" inputMode="decimal" value={fNinku} onChange={e=>setFNinku(e.target.value)} placeholder="3"/></Field>
+            <Field label="一緒に作業した人"><input style={S.input} value={fMembers} onChange={e=>setFMembers(e.target.value)} placeholder="山田、田中"/></Field>
+          </div>
+
+          <SectionCard n="1" title="今日した仕事の内容" color={C.navy}>
+            <textarea style={S.textarea} rows={4} value={fWork} onChange={e=>setFWork(e.target.value)} placeholder="やったこと・進んだ工程"/>
+          </SectionCard>
+
+          <SectionCard n="2" title="ミス・うまくいかなかったこと" color={C.amber}>
+            {fMisses.length>0 && (
+              <div style={{marginBottom:12}}>
+                {fMisses.map((ms,i)=>{
+                  const sv=REDO.find(r=>r.sev===ms.sev);
+                  return (
+                    <div key={i} style={S.missItem}>
+                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8}}>
+                        <div style={{display:"flex",flexWrap:"wrap",gap:5,marginBottom:4}}>
+                          <span style={{...S.tag,color:C.navy,background:C.navyBg}}>{METHOD_LABEL[ms.method]||"在来"}</span>
+                          <span style={{...S.tag,color:C.amber,background:C.amberBg}}>{ms.big}</span>
+                          <span style={{...S.tag,color:C.sub,background:"#eef1f4"}}>{ms.detail}</span>
+                          {ms.sev && <span style={{...S.tag,color:sv.color,background:sv.bg}}>{ms.sev}</span>}
+                        </div>
+                        <button onClick={()=>removeMiss(i)} style={S.xBtn}>×</button>
+                      </div>
+                      <div style={{fontSize:14,color:C.ink}}>{ms.text}</div>
+                      {ms.cause && <div style={{fontSize:12,color:C.sub,marginTop:3}}>原因: {ms.cause}</div>}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div style={S.addBox}>
+              <div style={S.miniLabel}>工法</div>
+              <div style={{display:"flex",gap:6,marginBottom:10}}>
+                {Object.keys(METHOD_LABEL).map(mk=>(
+                  <button key={mk} onClick={()=>onMethodChange(mk)} style={{...S.chip,...(mMethod===mk?S.chipOn:{}),flex:1}}>{METHOD_LABEL[mk]}</button>
+                ))}
+              </div>
+              <div style={S.miniLabel}>大まかな作業</div>
+              <select style={S.input} value={mBig} onChange={e=>onBigChange(e.target.value)}>
+                {bigs.map(b=><option key={b} value={b}>{b}</option>)}
+              </select>
+              <div style={{height:8}}/>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:5}}>
+                <span style={S.miniLabel2}>詳しい作業</span>
+                <button onClick={()=>setAddingDetail(a=>!a)} style={S.addLink}>{addingDetail?"× やめる":"＋ 作業を追加"}</button>
+              </div>
+              {addingDetail ? (
+                <div style={{display:"flex",gap:6}}>
+                  <input style={{...S.input,flex:1}} value={newDetail} onChange={e=>setNewDetail(e.target.value)} placeholder="新しい作業名"/>
+                  <button style={S.addNowBtn} onClick={confirmAddDetail}>追加</button>
+                </div>
+              ) : (
+                <select style={S.input} value={mDetail} onChange={e=>setMDetail(e.target.value)}>
+                  {details.map(d=><option key={d} value={d}>{d}</option>)}
+                </select>
+              )}
+              <div style={{height:10}}/>
+              <textarea style={S.textarea} rows={2} value={mText} onChange={e=>setMText(e.target.value)} placeholder="どんなミスがあったか"/>
+              <div style={{height:8}}/>
+              <input style={S.input} value={mCause} onChange={e=>setMCause(e.target.value)} placeholder="原因（なぜ起きたか）"/>
+              <div style={{height:8}}/>
+              <div style={S.miniLabel}>やり直しにかかった時間（分）→ 深刻度が自動判定</div>
+              <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                <input style={{...S.input,flex:1}} type="number" inputMode="numeric" value={mRedo} onChange={e=>setMRedo(e.target.value)} placeholder="例: 45"/>
+                {(()=>{ const s=sevOf(mRedo); return s ? <span style={{...S.tag,color:s.color,background:s.bg,whiteSpace:"nowrap"}}>{s.sev}</span> : <span style={{fontSize:12,color:C.faint}}>—</span>; })()}
+              </div>
+              <button style={S.addBtn} onClick={addMiss}>＋ このミスを追加</button>
+            </div>
+          </SectionCard>
+
+          <SectionCard n="3" title="学んだこと・次はこうする" color={C.green}>
+            <textarea style={S.textarea} rows={3} value={fLearn} onChange={e=>setFLearn(e.target.value)} placeholder="気づき・次への改善"/>
+          </SectionCard>
+
+          <SectionCard n="4" title="明日やること・申し送り" color={C.sub}>
+            <textarea style={S.textarea} rows={2} value={fNext} onChange={e=>setFNext(e.target.value)} placeholder="明日やること・注意点"/>
+          </SectionCard>
+
+          <button style={S.saveBtn} onClick={saveEdit}>保存する</button>
+          {filled && <button style={S.delBtn} onClick={()=>deleteRec(editKey)}>この日報を削除</button>}
+          <div style={{height:24}}/>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={S.app}>
+      <div style={S.head}>
+        <div>
+          <div style={S.headTitle}>作業日報<span style={S.plus}>＋分析</span></div>
+          <div style={S.headSub}>株式会社濱崎組</div>
+        </div>
+        <div style={{display:"flex",gap:8}}>
+          <button style={S.searchBtn} onClick={()=>setView("settings")}>現場</button>
+          <button style={S.searchBtn} onClick={()=>{setQ("");setView("search");}}>🔍</button>
+          <button style={S.todayBtn} onClick={()=>openEdit(todayKey())}>＋ 今日</button>
+        </div>
+      </div>
+
+      <div style={S.monthBar}>
+        <button style={S.monthArrow} onClick={()=>setCursor(new Date(y,m-1,1))}>‹</button>
+        <div style={S.monthLabel}>{y}年 {m+1}月</div>
+        <button style={S.monthArrow} onClick={()=>setCursor(new Date(y,m+1,1))}>›</button>
+      </div>
+
+      <div style={S.summaryRow}>
+        <Stat label="出勤日数" value={monthRecs.length} color={C.navy}/>
+        <Stat label="のべ人工" value={totalNinku||0} color={C.ink}/>
+        <Stat label="ミス合計" value={allMisses.length} color={C.amber}/>
+        <Stat label="学び記録" value={monthLearn.length} color={C.green}/>
+      </div>
+
+      <div style={S.tabs}>
+        {[["cal","カレンダー"],["analysis",`分析（${allMisses.length}）`],["learn",`学び（${monthLearn.length}）`]].map(([k,l])=>(
+          <button key={k} onClick={()=>setMonthTab(k)} style={{...S.tab,...(monthTab===k?S.tabOn:{})}}>{l}</button>
+        ))}
+      </div>
+
+      <div style={S.body}>
+        {monthTab==="cal" && (
+          <div style={S.card}>
+            <div style={S.weekRow}>
+              {["日","月","火","水","木","金","土"].map((d,i)=>(<div key={d} style={{...S.weekCell,color:i===0?"#c0392b":i===6?C.navy:C.faint}}>{d}</div>))}
+            </div>
+            <div style={S.calGrid}>
+              {Array.from({length:first}).map((_,i)=><div key={`e${i}`}/>)}
+              {Array.from({length:last}).map((_,i)=>{
+                const d=i+1; const key=`${y}-${pad(m+1)}-${pad(d)}`;
+                const r=recs[key]; const isT=key===todayKey(); const dow=(first+i)%7;
+                const nMiss=r&&r.misses?r.misses.length:0;
+                return (
+                  <button key={d} onClick={()=>openEdit(key)} style={{...S.calCell,background:isT?C.navy:r?C.navyBg:"transparent",border:r?"none":`1px solid ${C.line}`}}>
+                    <span style={{fontSize:14,fontWeight:r||isT?700:500,color:isT?"#fff":dow===0?"#c0392b":dow===6?C.navy:C.ink}}>{d}</span>
+                    {r&&r.ninku ? <span style={{fontSize:9,color:isT?"#cfe0ef":C.sub,lineHeight:1}}>{r.ninku}人工</span> : r && <span style={{...S.dot,background:isT?"#fff":C.navy}}/>}
+                    {nMiss>0 && <span style={{...S.missDot,background:isT?"#ffd9a8":C.amber}}>{nMiss}</span>}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={S.legend}>
+              <span><i style={{...S.lg,background:C.navyBg}}/>記入済み</span>
+              <span><i style={{...S.lg,background:C.amber,borderRadius:"50%"}}/>ミス件数</span>
+              <span><i style={{...S.lg,background:C.navy}}/>今日</span>
+            </div>
+          </div>
+        )}
+
+        {monthTab==="analysis" && (
+          <div>
+            {allMisses.length===0 ? <Empty text="この月のミス記録はありません"/> : (
+              <React.Fragment>
+                <div style={S.card}>
+                  <div style={S.cardTitle}>深刻度（やり直し時間ベース）</div>
+                  <div style={{display:"flex",gap:8}}>
+                    {REDO.map(r=>(
+                      <div key={r.sev} style={{flex:1,textAlign:"center",background:r.bg,borderRadius:10,padding:"10px 4px"}}>
+                        <div style={{fontSize:22,fontWeight:800,color:r.color}}>{bySev[r.sev]||0}</div>
+                        <div style={{fontSize:10,color:r.color,fontWeight:700}}>{r.sev}</div>
+                        <div style={{fontSize:9,color:C.faint,marginTop:2}}>{r.label}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div style={S.card}>
+                  <div style={S.cardTitle}>工法別のミス件数</div>
+                  <div style={{display:"flex",gap:8}}>
+                    {Object.keys(METHOD_LABEL).map(mk=>{
+                      const l=METHOD_LABEL[mk];
+                      return (
+                        <div key={mk} style={{flex:1,textAlign:"center",background:C.navyBg,borderRadius:10,padding:"10px 4px"}}>
+                          <div style={{fontSize:22,fontWeight:800,color:C.navy}}>{byMethod[l]||0}</div>
+                          <div style={{fontSize:11,color:C.navy,fontWeight:700}}>{l}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div style={S.card}>
+                  <div style={S.cardTitle}>大まかな作業別</div>
+                  {byBig.map(([t,c])=>(<Bar key={t} label={t} value={c} max={maxBig} color={C.amber}/>))}
+                </div>
+                <div style={S.card}>
+                  <div style={S.cardTitle}>詳しい作業別</div>
+                  {byDetail.map(([t,c])=>(<Bar key={t} label={t} value={c} max={maxDetail} color={C.green}/>))}
+                </div>
+                <div style={S.card}>
+                  <div style={S.cardTitle}>現場別のミス件数</div>
+                  {bySite.map(([s,c])=>(<Bar key={s} label={s} value={c} max={maxSite} color={C.navy}/>))}
+                </div>
+                <div style={S.cardTitle2}>ミスの記録</div>
+                {allMisses.map((ms,i)=>{
+                  const sv=REDO.find(r=>r.sev===ms.sev);
+                  return (
+                    <button key={i} style={{...S.reviewCard,borderLeft:`4px solid ${C.amber}`}} onClick={()=>openEdit(ms.date)}>
+                      <div style={S.reviewHead}>
+                        <span style={{...S.dateBadge,color:C.amber,background:C.amberBg}}>{fmtShort(ms.date)}（{wdOf(ms.date)}）</span>
+                        <span style={{...S.tag,color:C.navy,background:C.navyBg}}>{METHOD_LABEL[ms.method]||"在来"}</span>
+                        <span style={{...S.tag,color:C.sub,background:"#eef1f4"}}>{ms.detail||ms.big}</span>
+                        {ms.sev && <span style={{...S.tag,color:sv.color,background:sv.bg}}>{ms.sev}</span>}
+                      </div>
+                      <div style={S.reviewBody}>{ms.text}</div>
+                      {ms.cause && <div style={S.causeBox}><span style={S.causeLabel}>原因</span> {ms.cause}</div>}
+                    </button>
+                  );
+                })}
+              </React.Fragment>
+            )}
+          </div>
+        )}
+
+        {monthTab==="learn" && (
+          <div>
+            {monthLearn.length===0 ? <Empty text="この月の学び記録はありません"/> :
+              monthLearn.map(([k,v])=>(
+                <button key={k} style={{...S.reviewCard,borderLeft:`4px solid ${C.green}`}} onClick={()=>openEdit(k)}>
+                  <div style={S.reviewHead}>
+                    <span style={{...S.dateBadge,color:C.green,background:C.greenBg}}>{fmtShort(k)}（{wdOf(k)}）</span>
+                    {v.site && <span style={S.siteTxt}>{v.site}</span>}
+                  </div>
+                  <div style={S.reviewBody}>{v.learn}</div>
+                </button>
+              ))
+            }
+          </div>
+        )}
+        <div style={{height:30}}/>
+      </div>
+    </div>
+  );
+}
+
+function Field({label,children}){
+  return <div style={{marginBottom:12}}><div style={S.fieldLabel}>{label}</div>{children}</div>;
+}
+function SectionCard({n,title,color,children}){
+  return (
+    <div style={S.card}>
+      <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
+        <span style={{...S.numBadge,background:color}}>{n}</span>
+        <span style={{fontSize:14,fontWeight:700,color:C.ink}}>{title}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+function Stat({label,value,color}){
+  return <div style={S.stat}><div style={{fontSize:20,fontWeight:800,color}}>{value}</div><div style={{fontSize:10,color:C.faint}}>{label}</div></div>;
+}
+function Bar({label,value,max,color}){
+  const pct=max>0?Math.round(value/max*100):0;
+  return (
+    <div style={{marginBottom:9}}>
+      <div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}>
+        <span style={{fontSize:12,color:C.ink,flex:1,paddingRight:8}}>{label}</span>
+        <span style={{fontSize:12,fontWeight:700,color}}>{value}件</span>
+      </div>
+      <div style={{background:"#f1f5f9",borderRadius:4,height:8}}>
+        <div style={{background:color,borderRadius:4,height:8,width:`${pct}%`}}/>
+      </div>
+    </div>
+  );
+}
+function Empty({text}){ return <div style={S.empty}>{text}</div>; }
+
+const S = {
+  app:{minHeight:"100vh",background:C.bg},
+  head:{background:C.card,padding:"16px 18px 14px",display:"flex",justifyContent:"space-between",alignItems:"center",borderBottom:`1px solid ${C.line}`},
+  headTitle:{fontSize:19,fontWeight:800,letterSpacing:"0.06em"},
+  plus:{fontSize:12,color:C.amber,fontWeight:800,marginLeft:4},
+  headSub:{fontSize:11,color:C.faint,marginTop:2},
+  searchBtn:{background:C.navyBg,color:C.navy,border:"none",borderRadius:10,padding:"0 12px",height:42,fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:"inherit"},
+  todayBtn:{background:C.navy,color:"#fff",border:"none",borderRadius:10,padding:"10px 14px",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"inherit"},
+  monthBar:{display:"flex",alignItems:"center",justifyContent:"center",gap:24,padding:"14px 0 10px"},
+  monthArrow:{background:C.card,border:`1px solid ${C.line}`,borderRadius:10,width:40,height:40,fontSize:20,color:C.navy,cursor:"pointer",lineHeight:1},
+  monthLabel:{fontSize:18,fontWeight:800,minWidth:110,textAlign:"center"},
+  summaryRow:{display:"flex",gap:8,padding:"0 14px 12px"},
+  stat:{flex:1,background:C.card,borderRadius:12,padding:"10px 4px",textAlign:"center",border:`1px solid ${C.line}`},
+  tabs:{display:"flex",gap:6,padding:"0 14px 10px"},
+  tab:{flex:1,background:"transparent",border:`1.5px solid ${C.line}`,borderRadius:10,padding:"9px 0",fontSize:13,fontWeight:700,color:C.sub,cursor:"pointer",fontFamily:"inherit"},
+  tabOn:{background:C.navy,color:"#fff",border:`1.5px solid ${C.navy}`},
+  body:{padding:"0 14px"},
+  card:{background:C.card,borderRadius:14,padding:"14px 15px",marginBottom:12,border:`1px solid ${C.line}`},
+  cardTitle:{fontSize:13,fontWeight:700,color:C.sub,marginBottom:12},
+  cardTitle2:{fontSize:13,fontWeight:700,color:C.sub,margin:"4px 2px 8px"},
+  weekRow:{display:"grid",gridTemplateColumns:"repeat(7,1fr)",marginBottom:6},
+  weekCell:{textAlign:"center",fontSize:11,fontWeight:700,padding:"2px 0"},
+  calGrid:{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:5},
+  calCell:{aspectRatio:"1",borderRadius:10,cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:2,position:"relative",padding:0,fontFamily:"inherit"},
+  dot:{width:5,height:5,borderRadius:"50%"},
+  missDot:{position:"absolute",top:4,right:4,minWidth:14,height:14,borderRadius:7,fontSize:9,fontWeight:800,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",padding:"0 3px"},
+  legend:{display:"flex",gap:14,justifyContent:"center",marginTop:12,fontSize:11,color:C.sub},
+  lg:{display:"inline-block",width:11,height:11,borderRadius:3,marginRight:4,verticalAlign:"-1px"},
+  reviewCard:{display:"block",width:"100%",textAlign:"left",background:C.card,borderRadius:12,padding:"12px 14px",marginBottom:10,border:`1px solid ${C.line}`,cursor:"pointer",fontFamily:"inherit"},
+  reviewHead:{display:"flex",alignItems:"center",gap:6,marginBottom:7,flexWrap:"wrap"},
+  dateBadge:{fontSize:12,fontWeight:700,padding:"3px 9px",borderRadius:20},
+  siteTxt:{fontSize:12,color:C.sub},
+  reviewBody:{fontSize:14,color:C.ink,lineHeight:1.5,whiteSpace:"pre-wrap"},
+  causeBox:{marginTop:8,paddingTop:8,borderTop:`1px dashed ${C.line}`,fontSize:13,color:C.sub,lineHeight:1.5,whiteSpace:"pre-wrap"},
+  causeLabel:{fontSize:10,fontWeight:700,color:C.amber,background:C.amberBg,padding:"2px 6px",borderRadius:4,marginRight:4},
+  empty:{textAlign:"center",padding:"48px 0",color:C.faint,fontSize:14},
+  tag:{fontSize:11,fontWeight:700,padding:"2px 8px",borderRadius:20},
+  missItem:{background:"#f8fafc",border:`1px solid ${C.line}`,borderRadius:10,padding:"10px 12px",marginBottom:8},
+  xBtn:{background:"none",border:"none",color:C.faint,fontSize:20,lineHeight:1,cursor:"pointer",padding:"0 2px"},
+  addBox:{background:"#fafbfc",border:`1.5px dashed ${C.line}`,borderRadius:12,padding:"12px"},
+  addBtn:{width:"100%",background:C.amber,color:"#fff",border:"none",borderRadius:10,padding:"11px 0",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:"inherit",marginTop:10},
+  addLink:{background:"none",border:"none",color:C.navy,fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit"},
+  addNowBtn:{background:C.navy,color:"#fff",border:"none",borderRadius:10,padding:"0 16px",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap"},
+  editHead:{background:C.card,padding:"14px 14px",display:"flex",alignItems:"center",justifyContent:"space-between",borderBottom:`1px solid ${C.line}`,position:"sticky",top:0,zIndex:10},
+  backBtn:{background:"transparent",border:"none",color:C.navy,fontSize:15,fontWeight:700,cursor:"pointer",fontFamily:"inherit",width:56,textAlign:"left"},
+  editDate:{fontSize:15,fontWeight:700},
+  editBody:{padding:"14px 14px 0"},
+  fieldLabel:{fontSize:11,fontWeight:700,color:C.faint,letterSpacing:"0.05em",marginBottom:5},
+  miniLabel:{fontSize:11,fontWeight:700,color:C.amber,marginBottom:5},
+  miniLabel2:{fontSize:11,fontWeight:700,color:C.amber},
+  input:{width:"100%",background:"#f8fafc",border:`1.5px solid ${C.line}`,borderRadius:10,padding:"11px 12px",fontSize:15,color:C.ink,fontFamily:"inherit",boxSizing:"border-box"},
+  textarea:{width:"100%",background:"#f8fafc",border:`1.5px solid ${C.line}`,borderRadius:10,padding:"11px 12px",fontSize:15,color:C.ink,fontFamily:"inherit",resize:"none",boxSizing:"border-box",lineHeight:1.5},
+  chip:{background:"#fff",border:`1.5px solid ${C.line}`,borderRadius:9,padding:"9px 0",fontSize:13,fontWeight:600,color:C.sub,cursor:"pointer",fontFamily:"inherit"},
+  chipOn:{background:C.navyBg,border:`1.5px solid ${C.navy}`,color:C.navy,fontWeight:700},
+  siteChip:{background:"#fff",border:`1.5px solid ${C.line}`,borderRadius:9,padding:"7px 11px",fontSize:13,fontWeight:600,color:C.sub,cursor:"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",gap:5},
+  siteChipOn:{background:C.navyBg,border:`1.5px solid ${C.navy}`,color:C.navy,fontWeight:700},
+  siteChipMethod:{fontSize:10,color:C.faint,fontWeight:700},
+  siteRow:{display:"flex",alignItems:"center",gap:10,background:C.card,borderRadius:12,padding:"12px 14px",marginBottom:8,border:`1px solid ${C.line}`},
+  miniChip:{background:"#fff",border:`1.5px solid ${C.line}`,borderRadius:7,padding:"5px 12px",fontSize:12,fontWeight:600,color:C.sub,cursor:"pointer",fontFamily:"inherit"},
+  miniChipOn:{background:C.navyBg,border:`1.5px solid ${C.navy}`,color:C.navy,fontWeight:700},
+  delSiteBtn:{background:"#fff",border:`1px solid #f0c4c0`,color:C.red,borderRadius:8,padding:"8px 12px",fontSize:12,fontWeight:600,cursor:"pointer",fontFamily:"inherit"},
+  numBadge:{width:22,height:22,borderRadius:7,color:"#fff",fontSize:13,fontWeight:800,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0},
+  saveBtn:{width:"100%",background:C.navy,color:"#fff",border:"none",borderRadius:12,padding:"15px 0",fontSize:16,fontWeight:800,cursor:"pointer",fontFamily:"inherit",marginTop:4},
+  delBtn:{width:"100%",background:"transparent",color:"#c0392b",border:"none",padding:"14px 0",fontSize:13,fontWeight:600,cursor:"pointer",fontFamily:"inherit"},
+};
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
